@@ -1,8 +1,8 @@
-import { useState, useEffect } from 'react';
-import { Search, Eye, UserCheck, UserX, Trash2, Key, Users as UsersIcon } from 'lucide-react';
+import { useState, useEffect, useRef } from 'react';
+import { Search, Eye, UserCheck, UserX, Trash2, Key, Users as UsersIcon, AlertTriangle } from 'lucide-react';
 import PasswordInput from '../../components/PasswordInput';
 import toast from 'react-hot-toast';
-import api from '../../utils/api';
+import api, { isTimeoutError } from '../../utils/api';
 import { PLAN_MAP } from '../../utils/constants';
 import StatusBadge from '../../components/StatusBadge';
 import Modal from '../../components/Modal';
@@ -14,6 +14,7 @@ import PageHeader from '../../components/PageHeader';
 export default function AdminUsers() {
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
   const [search, setSearch] = useState('');
   const [detailUser, setDetailUser] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -25,18 +26,39 @@ export default function AdminUsers() {
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [resetting, setResetting] = useState(false);
+  const inFlightRef = useRef(false);
 
   const load = async (p = 1) => {
+    if (inFlightRef.current) return;
+    inFlightRef.current = true;
     setLoading(true);
-    await api.get(`/admin/users?page=${p}&limit=20&search=${search}`).then(r => {
-      setUsers(r.data?.users || []);
-      setTotalPages(r.data?.totalPages || 1);
+    setError(null);
+    try {
+      const url = `/admin/users?page=${p}&limit=20&search=${encodeURIComponent(search)}`;
+      const r = await api.get(url);
+      const payload = r.data?.data ?? r.data ?? {};
+      const list = Array.isArray(payload.users) ? payload.users : Array.isArray(payload) ? payload : [];
+      setUsers(list);
+      const total = Number(payload.total);
+      const limit = Number(payload.limit) || 20;
+      setTotalPages(Number.isFinite(total) && total >= 0 ? Math.max(1, Math.ceil(total / limit)) : 1);
       setPage(p);
-    }).catch(() => toast.error('Failed to load users'));
-    setLoading(false);
+    } catch (err) {
+      const status = err?.response?.status;
+      let message = 'Failed to load users';
+      if (isTimeoutError(err)) message = 'The request timed out. Please try again.';
+      else if (status === 401) message = 'Your session has expired. Please log in again.';
+      else if (status === 403) message = 'You do not have permission to view users.';
+      else if (status >= 500) message = 'Server error while loading users. Please try again.';
+      else if (err?.response?.data?.message) message = err.response.data.message;
+      setError(message);
+    } finally {
+      inFlightRef.current = false;
+      setLoading(false);
+    }
   };
 
-  // Fetch users on mount and when search changes
+  // Fetch users on mount
   useEffect(() => {
     load();
   }, []);
@@ -112,7 +134,18 @@ export default function AdminUsers() {
         <button onClick={() => load()} className="btn btn-secondary">Search</button>
       </div>
 
-      {loading ? <LoadingSpinner /> : users.length === 0 ? (
+      {loading ? <LoadingSpinner /> : error ? (
+        <div className="table-shell" role="alert">
+          <div className="flex flex-col items-center justify-center gap-3 py-10 text-center">
+            <AlertTriangle className="h-6 w-6 text-error-600" aria-hidden="true" />
+            <div>
+              <p className="font-medium text-ink">{error}</p>
+              <p className="text-sm text-ink-muted mt-1">Users could not be loaded.</p>
+            </div>
+            <button onClick={() => load(page)} className="btn btn-primary">Retry</button>
+          </div>
+        </div>
+      ) : users.length === 0 ? (
         <div className="table-shell"><EmptyState icon={<UsersIcon className="h-6 w-6" />} title="No users found" description="No registered users match your current search." /></div>
       ) : (
         <>
