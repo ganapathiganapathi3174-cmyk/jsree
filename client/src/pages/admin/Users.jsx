@@ -36,6 +36,11 @@ export default function AdminUsers() {
     setLoading(false);
   };
 
+  // Fetch users on mount and when search changes
+  useEffect(() => {
+    load();
+  }, []);
+
   // Fetch plan change requests once on mount and cache them
   useEffect(() => {
     api.get('/admin/plan-change-requests').then(r => {
