@@ -29,8 +29,8 @@ export default function AdminUsers() {
   const load = async (p = 1) => {
     setLoading(true);
     await api.get(`/admin/users?page=${p}&limit=20&search=${search}`).then(r => {
-      setUsers(r.data.data?.users || r.data.data || []);
-      setTotalPages(r.data.data?.totalPages || 1);
+      setUsers(r.data?.users || []);
+      setTotalPages(r.data?.totalPages || 1);
       setPage(p);
     }).catch(() => toast.error('Failed to load users'));
     setLoading(false);
