@@ -113,8 +113,8 @@ describe('demo: auto-approval mode', () => {
     expect(result.verificationResult.transactionId).toBeNull();
   });
 
-  // 2️⃣  Demo: name mismatch → still demo-approved (name is informational only)
-  it('receiver‑name mismatch → demo-approved (informational)', async () => {
+  // 2️⃣  Demo: name mismatch → REJECTED (name is a hard demo gate)
+  it('receiver‑name mismatch → REJECTED (DEMO_NAME_MISMATCH)', async () => {
     runOCR.mockResolvedValue({ text: receiptText({ receiver: 'Someone Else' }), confidence: 90 });
 
     const result = await paymentVerificationEngine.verify({
@@ -133,14 +133,17 @@ describe('demo: auto-approval mode', () => {
       serverTime: new Date(),
     });
 
-    // Name mismatch is informational only — demo mode still auto-approves
-    expect(result.outcome).toBe('APPROVED');
-    expect(result.verificationResult.decision).toBe('demo_approved');
+    // Name is a hard gate in demo mode — mismatch rejects, never approves.
+    expect(result.outcome).toBe('REJECTED');
+    expect(result.approved).toBe(false);
+    expect(result.inconclusive).toBe(false);
+    expect(result.verificationResult.decision).toBe('rejected');
+    expect(result.verificationResult.reason).toBe('DEMO_NAME_MISMATCH');
     expect(result.verificationResult._demo).toBe(true);
   });
 
-  // 3️⃣  Demo: date in past → falls through to normal flow
-  it('date-in-past → not demo-approved', async () => {
+  // 3️⃣  Demo: date not today → REJECTED (DEMO_DATE_MISMATCH)
+  it('date-not-today → REJECTED (DEMO_DATE_MISMATCH)', async () => {
     runOCR.mockResolvedValue({ text: receiptText({ amount: 120, date: line(2, -1) }), confidence: 90 });
 
     const result = await paymentVerificationEngine.verify({
@@ -159,13 +162,16 @@ describe('demo: auto-approval mode', () => {
       serverTime: new Date(),
     });
 
-    // Should not be demo-approved
-    expect(result.outcome).not.toBe('APPROVED');
-    expect(result.verificationResult.decision).not.toBe('demo_approved');
+    expect(result.outcome).toBe('REJECTED');
+    expect(result.approved).toBe(false);
+    expect(result.inconclusive).toBe(false);
+    expect(result.verificationResult.decision).toBe('rejected');
+    expect(result.verificationResult.reason).toBe('DEMO_DATE_MISMATCH');
+    expect(result.verificationResult._demo).toBe(true);
   });
 
-  // 4️⃣  Demo: amount mismatch → still demo-approved (all gates passed)
-  it('amount‑mismatch → demo-approved (all gates passed)', async () => {
+  // 4️⃣  Demo: amount is irrelevant — only name + date decide
+  it('amount‑mismatch still APPROVED when name + date match (demo)', async () => {
     process.env.PAYMENT_DEMO_AMOUNT = '999';
 
     runOCR.mockResolvedValue({ text: receiptText({ amount: 120 }), confidence: 90 });
@@ -186,21 +192,23 @@ describe('demo: auto-approval mode', () => {
       serverTime: new Date(),
     });
 
-    // All gates passed including amount, so demo mode auto-approves
+    // Demo does not validate amount — name Jayaraj + today's date approve.
     expect(result.outcome).toBe('APPROVED');
+    expect(result.approved).toBe(true);
     expect(result.verificationResult.decision).toBe('demo_approved');
+    expect(result.verificationResult.reason).toBe('DEMO_APPROVAL');
     expect(result.verificationResult._demo).toBe(true);
+    expect(result.verificationResult.transactionId).toBeNull();
 
     process.env.PAYMENT_DEMO_AMOUNT = '120';
   });
 
-  // 5️⃣  Demo: duplicate UTR → still demo-approved (all gates passed)
-  it('duplicate‑UTR → demo-approved (all gates passed)', async () => {
-    process.env.PAYMENT_DEMO_MODE = 'true';
-    process.env.PAYMENT_DEMO_RECEIVER = 'Jayaraj';
-    process.env.PAYMENT_DEMO_AMOUNT = '120';
-
-    runOCR.mockResolvedValue({ text: receiptText({ amount: 120 }), confidence: 90 });
+  // 5️⃣  Demo: both name and date mismatch → REJECTED (DEMO_NAME_AND_DATE_MISMATCH)
+  it('name-and-date mismatch → REJECTED (DEMO_NAME_AND_DATE_MISMATCH)', async () => {
+    runOCR.mockResolvedValue({
+      text: receiptText({ receiver: 'Someone Else', date: line(2, -1) }),
+      confidence: 90,
+    });
 
     const result = await paymentVerificationEngine.verify({
       imageBuffer: TINY_PNG,
@@ -218,18 +226,16 @@ describe('demo: auto-approval mode', () => {
       serverTime: new Date(),
     });
 
-    // All gates passed including UTR, so demo mode auto-approves
-    expect(result.outcome).toBe('APPROVED');
-    expect(result.verificationResult.decision).toBe('demo_approved');
+    expect(result.outcome).toBe('REJECTED');
+    expect(result.approved).toBe(false);
+    expect(result.inconclusive).toBe(false);
+    expect(result.verificationResult.decision).toBe('rejected');
+    expect(result.verificationResult.reason).toBe('DEMO_NAME_AND_DATE_MISMATCH');
     expect(result.verificationResult._demo).toBe(true);
   });
 
-  // 6️⃣  Demo: registration and top‑up use separate records with _demo flag
-  it('registration and top‑up use separate records with _demo', async () => {
-    process.env.PAYMENT_DEMO_MODE = 'true';
-    process.env.PAYMENT_DEMO_RECEIVER = 'Jayaraj';
-    process.env.PAYMENT_DEMO_AMOUNT = '120';
-
+  // 6️⃣  Demo: registration and top-up use the SAME name + date rules
+  it('registration and top-up both approve on name + date match (demo)', async () => {
     runOCR.mockResolvedValue({ text: receiptText({ amount: 120 }), confidence: 90 });
 
     const regResult = await paymentVerificationEngine.verify({
@@ -248,7 +254,10 @@ describe('demo: auto-approval mode', () => {
       serverTime: new Date(),
     });
     expect(regResult.outcome).toBe('APPROVED');
+    expect(regResult.approved).toBe(true);
+    expect(regResult.verificationResult.decision).toBe('demo_approved');
     expect(regResult.verificationResult._demo).toBe(true);
+    expect(regResult.verificationResult.transactionId).toBeNull();
 
     runOCR.mockResolvedValue({ text: receiptText({ amount: 120 }), confidence: 90 });
 
@@ -268,10 +277,37 @@ describe('demo: auto-approval mode', () => {
       serverTime: new Date(),
     });
     expect(topupResult.outcome).toBe('APPROVED');
+    expect(topupResult.approved).toBe(true);
+    expect(topupResult.verificationResult.decision).toBe('demo_approved');
     expect(topupResult.verificationResult._demo).toBe(true);
-
-    // UTR reservation skipped in demo mode - both transactionIds are null
-    expect(regResult.verificationResult.transactionId).toBeNull();
     expect(topupResult.verificationResult.transactionId).toBeNull();
+  });
+
+  // 7️⃣  Demo: top-up name mismatch → REJECTED (same rules as registration)
+  it('topup name mismatch → REJECTED (demo, same rules)', async () => {
+    runOCR.mockResolvedValue({ text: receiptText({ receiver: 'Someone Else' }), confidence: 90 });
+
+    const result = await paymentVerificationEngine.verify({
+      imageBuffer: TINY_PNG,
+      purpose: 'topup',
+      paymentRequest: {
+        type: 'topup',
+        expectedAmount: 120,
+        paymentId: 'demo-pay-001',
+        userId: 'user-1',
+        receiverName: 'Jayaraj',
+        receiverUpi: RECEIVER_UPI,
+        expectedPayerName: null,
+        senderPolicy: 'off',
+      },
+      serverTime: new Date(),
+    });
+
+    expect(result.outcome).toBe('REJECTED');
+    expect(result.approved).toBe(false);
+    expect(result.inconclusive).toBe(false);
+    expect(result.verificationResult.decision).toBe('rejected');
+    expect(result.verificationResult.reason).toBe('DEMO_NAME_MISMATCH');
+    expect(result.verificationResult._demo).toBe(true);
   });
 });

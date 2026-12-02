@@ -48,6 +48,7 @@ import { validateReceiver } from './receiverValidation.js';
 import { validateDateTime } from './timestampValidation.js';
 import { validateTransactionId } from './utrValidation.js';
 import { validateSender } from './senderValidation.js';
+import { matchReceiverName } from './ocrExtraction.js';
 import { checkDuplicateTransaction } from './duplicateDetection.js';
 import {
   ValidationDecisionEngine,
@@ -141,6 +142,214 @@ function buildAdminDiagnostics({
   };
 }
 
+// ─────────────────────────────────────────────────────────────
+// Demo-only validation (PAYMENT_DEMO_MODE === 'true').
+//
+// Isolated demo environment: the ONLY checks that matter are
+//   (1) recipient name == 'Jayaraj' (case / punctuation / honorific
+//       insensitive, via the same matcher production uses)
+//   (2) transaction date == current IST calendar day (time never checked)
+//
+// Binary outcome: both match -> APPROVED (demo_approved), otherwise
+// REJECTED. Never PENDING_VERIFICATION, never MANUAL_REVIEW, and never
+// amount / UPI / UTR / OCR-confidence / provider checks.
+//
+// Production is never affected: this branch runs only when
+// PAYMENT_DEMO_MODE is explicitly 'true'. No real wallet credit or
+// account activation happens here — the caller owns those side effects
+// and must gate them on the demo flag.
+// ─────────────────────────────────────────────────────────────
+async function validateDemoPayment({
+  imageBuffer,
+  file = null,
+  paymentRequest,
+  serverTime = new Date(),
+  timeoutMs = 60000,
+  skipIntegrityCheck = false,
+}) {
+  const startTime = Date.now();
+  const timings = {};
+
+  const fail = (reason, extra = {}) => ({
+    success: false,
+    approved: false,
+    inconclusive: false,
+    review: false,
+    outcome: 'REJECTED',
+    status: 'REJECTED',
+    reason,
+    code: reason,
+    message: `Demo verification failed: ${reason}.`,
+    details: null,
+    adminDiagnostics: minimalAdminDiagnostics(reason, paymentRequest?.expectedAmount),
+    timings: { ...timings, total: Date.now() - startTime },
+    ...extra,
+  });
+
+  try {
+    // Stage 1: integrity — must be a valid image.
+    const stage1Start = Date.now();
+    const integrity = skipIntegrityCheck
+      ? { valid: true, errors: [], warnings: ['integrity check skipped'] }
+      : await validateImageIntegrity(imageBuffer, file);
+    timings.stage1_integrity = Date.now() - stage1Start;
+    if (!integrity.valid) {
+      return fail('DEMO_IMAGE_INTEGRITY_FAILED', { details: integrity.errors });
+    }
+
+    // Stage 2: preprocessing.
+    const stage2Start = Date.now();
+    const preprocessResult = await preprocessForOCR(imageBuffer);
+    timings.stage2_preprocess = Date.now() - stage2Start;
+    if (!preprocessResult.success) {
+      return fail('DEMO_PREPROCESSING_FAILED', { details: [preprocessResult.error] });
+    }
+
+    // Stage 3: OCR extraction — we need the recipient name and the date.
+    const stage3Start = Date.now();
+    const deadline = startTime + timeoutMs;
+    let extraction;
+    try {
+      extraction = await extractPaymentFields(imageBuffer, {
+        deadline,
+        expectedAmount: paymentRequest.expectedAmount,
+        receiverUpi: paymentRequest.receiverUpi || RECEIVER_UPI,
+      });
+    } catch (ocrErr) {
+      timings.stage3_extraction = Date.now() - stage3Start;
+      return fail('DEMO_OCR_FAILED');
+    }
+    timings.stage3_extraction = Date.now() - stage3Start;
+    if (!extraction.success) {
+      return fail('DEMO_OCR_FAILED');
+    }
+    if (extraction.unreadable) {
+      return fail('DEMO_OCR_UNREADABLE');
+    }
+
+    // Name check: recipient must be Jayaraj.
+    const expectedName = paymentRequest.receiverName || 'Jayaraj';
+    const nameValidation = matchReceiverName(extraction.extractedReceiverNames || [], expectedName);
+    const nameMatch = nameValidation.match === true;
+
+    // Date check: must be the current IST calendar day. Time never checked.
+    let bestDateTimeEntry = null;
+    for (const dt of extraction.extractedDateTimes || []) {
+      if (dt.hasTime) {
+        bestDateTimeEntry = dt;
+        break;
+      }
+      if (!bestDateTimeEntry) {
+        bestDateTimeEntry = dt;
+      }
+    }
+    const dateValidation = validateDateTime(bestDateTimeEntry, serverTime);
+    const dateValid = dateValidation.valid === true;
+
+    timings.total = Date.now() - startTime;
+
+    if (nameMatch && dateValid) {
+      return {
+        success: true,
+        approved: true,
+        inconclusive: false,
+        review: false,
+        outcome: 'APPROVED',
+        status: 'APPROVED',
+        reason: null,
+        code: null,
+        message: null,
+        details: null,
+        checks: {
+          receiverName: {
+            passed: true,
+            advisory: false,
+            reason: null,
+            expected: expectedName,
+            detected: (extraction.extractedReceiverNames || [])[0] || null,
+            method: nameValidation.method || null,
+          },
+          transactionDate: {
+            passed: true,
+            reason: null,
+            code: null,
+            detected: dateValidation.transactionDate
+              ? dateValidation.transactionDate.toISOString()
+              : null,
+            timezone: dateValidation.timezone || null,
+          },
+        },
+        upiDiagnostics: null,
+        nameDiagnostics: {
+          enabled: true,
+          advisory: false,
+          expected: expectedName,
+          matched: nameValidation.matchedName || nameValidation.matched || null,
+          candidates: extraction.extractedReceiverNames || [],
+          matchMethod: nameValidation.method || null,
+        },
+        transactionId: null,
+        matchedAmount: null,
+        matchedReceiver: nameValidation.matchedName || nameValidation.matched || null,
+        transactionDate: dateValidation.transactionDate || null,
+        transactionStatus: extraction.transactionStatus,
+        ocrConfidence: extraction.ocrConfidence,
+        extractedData: {
+          amounts: extraction.extractedAmounts || [],
+          receiverNames: extraction.extractedReceiverNames || [],
+          senderNames: extraction.extractedSenderNames || [],
+          utrs: extraction.extractedUTRs || [],
+          upis: extraction.extractedUPIs || [],
+          dates: extraction.extractedDateTimes || [],
+          ocrConfidence: extraction.ocrConfidence,
+          transactionStatus: extraction.transactionStatus,
+          ocrTextLength: (extraction.ocrText || '').length,
+        },
+        senderValidation: null,
+        auditLog: [],
+        timings,
+        adminDiagnostics: {
+          failedCode: null,
+          technical: false,
+          genuineFailure: false,
+          expectedAmount: paymentRequest.expectedAmount ?? null,
+          extractedAmounts: extraction.extractedAmounts || [],
+          amountMethod: null,
+          amountMatched: null,
+          extractedUtr: null,
+          utrExtracted: false,
+          transactionDate: dateValidation.transactionDate
+            ? new Date(dateValidation.transactionDate).toISOString()
+            : null,
+          dateValid,
+          receiverNameMatch: nameMatch,
+          receiverUpi: null,
+          duplicate: null,
+          transactionStatus: extraction.transactionStatus?.status || null,
+          ocrConfidence:
+            typeof extraction.ocrConfidence === 'number' ? extraction.ocrConfidence : null,
+        },
+      };
+    }
+
+    // Either name or date failed -> definitive demo rejection.
+    let reason = 'DEMO_VALIDATION_FAILED';
+    if (!nameMatch && !dateValid) {
+      reason = 'DEMO_NAME_AND_DATE_MISMATCH';
+    } else if (!nameMatch) {
+      reason = 'DEMO_NAME_MISMATCH';
+    } else {
+      reason = 'DEMO_DATE_MISMATCH';
+    }
+
+    return fail(reason);
+  } catch (error) {
+    return fail('DEMO_ENGINE_ERROR', {
+      details: [error?.message || 'Internal validation error'],
+    });
+  }
+}
+
 export class PaymentVerificationEngine {
   constructor() {
     this.decisionEngine = new ValidationDecisionEngine();
@@ -162,6 +371,23 @@ export class PaymentVerificationEngine {
   }) {
     const startTime = Date.now();
     const timings = {};
+
+    // Demo mode (isolated environment only): the ONLY checks that matter are
+    // recipient name == 'Jayaraj' and transaction date == today's IST date.
+    // Binary approve/reject — never pending, never manual review, never
+    // amount / UPI / UTR / OCR-confidence / provider checks. Production is
+    // never affected because this branch runs only when PAYMENT_DEMO_MODE is
+    // explicitly 'true'.
+    if (process.env.PAYMENT_DEMO_MODE === 'true') {
+      return await validateDemoPayment({
+        imageBuffer,
+        file,
+        paymentRequest,
+        serverTime,
+        timeoutMs,
+        skipIntegrityCheck,
+      });
+    }
 
     try {
       // Stage 1: Image Integrity (magic bytes + decode probe)
@@ -406,7 +632,20 @@ export class PaymentVerificationEngine {
     // caller keeps the record resubmittable and throws a retryable error.
     // (Definitive gates failures — including image integrity — carry
     // inconclusive:false and fall through to REJECTED / MANUAL_REVIEW.)
+    // In the isolated demo environment there is no pending/review state: a
+    // technical failure means name + date could not be confirmed, so reject.
     if (screenshot.inconclusive === true) {
+      if (process.env.PAYMENT_DEMO_MODE === 'true') {
+        return {
+          ...screenshot,
+          outcome: 'REJECTED',
+          status: 'REJECTED',
+          reason: screenshot.reason || 'DEMO_VERIFICATION_FAILED',
+          inconclusive: false,
+          review: false,
+          decision: 'rejected',
+        };
+      }
       return { ...screenshot, outcome: 'PENDING_VERIFICATION' };
     }
 
