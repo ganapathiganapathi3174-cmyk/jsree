@@ -9,6 +9,7 @@ import LoadingSpinner from '../../components/LoadingSpinner';
 import EmptyState from '../../components/EmptyState';
 import PaymentScreenshot from '../../components/PaymentScreenshot';
 import PageHeader from '../../components/PageHeader';
+import { friendlyAdminReason as friendlyReason } from '../../utils/paymentMessages';
 
 const OUTCOME_LABELS = {
   APPROVED: 'Approved',
@@ -16,34 +17,6 @@ const OUTCOME_LABELS = {
   PENDING_VERIFICATION: 'Pending verification',
   MANUAL_REVIEW: 'Manual review',
 };
-
-function friendlyReason(code) {
-  const map = {
-    EXTERNAL_PAYMENT_CONFIRMATION_REQUIRED: 'Screenshot verified — awaiting provider/human confirmation',
-    PENDING_PROVIDER_VERIFICATION: 'Provider confirmation unavailable/pending',
-    SENDER_NAME_MISMATCH: 'Payer name mismatch — needs human review',
-    DUPLICATE_UTR: 'Transaction reference already used',
-    DUPLICATE_TRANSACTION: 'Transaction reference already used',
-    AMOUNT_MISMATCH: 'Amount does not match expected',
-    AMOUNT_NOT_DETECTED: 'Amount could not be read from the screenshot',
-    CONFLICTING_AMOUNTS: 'Conflicting amounts detected on the screenshot',
-    UPI_MISMATCH: 'Paid to a different UPI ID',
-    RECEIVER_NAME_MISMATCH: 'Recipient name mismatch',
-    RECEIVER_NAME_INCOMPLETE: 'Recipient name only partially visible',
-    RECEIVER_NAME_UNREADABLE: 'Recipient name could not be read',
-    RECEIVER_NAME_NOT_CONFIGURED: 'Receiver name not configured — manual review required',
-    INVALID_PAYMENT_DATE: 'Transaction date is not today\'s date',
-    PAYMENT_EXPIRED: 'Payment window expired',
-    TRANSACTION_FAILED: 'Transaction not marked completed',
-    MISSING_UTR: 'No transaction reference found',
-    LOW_OCR_CONFIDENCE: 'Screenshot was not clear enough to verify',
-    IMAGE_INTEGRITY_FAILED: 'Uploaded file is not a valid image',
-    DEMO_SCREENSHOT: 'Demo/sample screenshot detected',
-    PREPROCESSING_FAILED: 'Verification could not be completed',
-    ENGINE_ERROR: 'Verification could not be completed',
-  };
-  return map[code] || code || null;
-}
 
 function CheckRow({ label, check }) {
   if (!check) return null;
@@ -158,6 +131,7 @@ export default function AdminPayments() {
 
   const checks = detailFull?.verification_result?.checks || detail?.verification_result?.checks || null;
   const extracted = detailFull?.verification_result?.extractedData || null;
+  const diag = detailFull?.verification_result?.adminDiagnostics || detail?.verification_result?.adminDiagnostics || null;
   const history = detailFull?.verificationHistory || [];
   const outcome = detailFull?.outcome || null;
   const actionable = ['pending', 'manual_review'].includes(detail?.status);
@@ -287,7 +261,7 @@ export default function AdminPayments() {
                   ['Plan', `₹${detail.selected_plan}`],
                   ['Payment ID', detail.id],
                   ['UPI', detail.upi_id],
-                  ['Transaction ID', (detailFull || detail).transaction_id || detail.verification_result?.transactionId || 'N/A'],
+                  ['Transaction ID', (detailFull || detail).transaction_id || detail.verification_result?.transactionId || detail.verification_result?.adminDiagnostics?.extractedUtr || 'N/A'],
                 ].map(([k, v]) => (
                   <div key={k}>
                     <dt className="text-xs text-ink-faint mb-0.5">{k}</dt>
@@ -318,6 +292,46 @@ export default function AdminPayments() {
             {(detail.rejection_reason || detail.verification_result?.reason) && (
               <div className="callout callout-warning">
                 <span><strong>Reason:</strong> {friendlyReason(detail.rejection_reason || detail.verification_result?.reason) || detail.rejection_reason}</span>
+              </div>
+            )}
+
+            {diag && (
+              <div className="rounded-xl border border-line bg-surface-2/40 p-4">
+                <p className="text-xs font-semibold uppercase tracking-wider text-ink-faint mb-2">Verification diagnostics</p>
+                <p className="text-xs text-ink-muted mb-2">
+                  {diag.technical
+                    ? 'Technical/OCR failure — no definitive decision was made; the user can resubmit a clearer screenshot.'
+                    : diag.genuineFailure
+                      ? 'Definitive rejection — the screenshot evidence contradicted the payment request.'
+                      : 'No definitive rejection recorded for this attempt.'}
+                </p>
+                <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
+                  {[
+                    ['Failed code', diag.failedCode || '—'],
+                    ['Expected amount', diag.expectedAmount ?? '—'],
+                    ['OCR amounts', (diag.extractedAmounts || []).join(', ') || '—'],
+                    ['Amount evidence', diag.amountMatched
+                      ? `matched${diag.amountMethod ? ` (${diag.amountMethod})` : ''}`
+                      : (diag.amountMethod ? `not matched (${diag.amountMethod})` : 'not matched')],
+                    ['Extracted UTR', diag.extractedUtr || '—'],
+                    ['Transaction date', diag.transactionDate ? new Date(diag.transactionDate).toLocaleString() : '—'],
+                    ['Date valid', diag.dateValid == null ? '—' : diag.dateValid ? 'Yes' : 'No'],
+                    ['Receiver name match', diag.receiverNameMatch == null ? '—' : diag.receiverNameMatch ? 'Yes' : 'No (advisory)'],
+                    ['Receiver UPI', diag.receiverUpi
+                      ? `${diag.receiverUpi.matched ? 'matched' : 'mismatch'}${diag.receiverUpi.detected ? ` — ${diag.receiverUpi.detected}` : ''}`
+                      : '—'],
+                    ['Duplicate check', diag.duplicate
+                      ? (diag.duplicate.isDuplicate ? 'Duplicate' : (diag.duplicate.dbError ? `Lookup failed (${diag.duplicate.dbError})` : 'Not duplicate'))
+                      : '—'],
+                    ['Transaction status', diag.transactionStatus || '—'],
+                    ['OCR confidence', diag.ocrConfidence ?? '—'],
+                  ].map(([k, v]) => (
+                    <div key={k}>
+                      <dt className="text-xs text-ink-faint">{k}</dt>
+                      <dd className="text-ink break-all">{String(v)}</dd>
+                    </div>
+                  ))}
+                </dl>
               </div>
             )}
 

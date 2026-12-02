@@ -1385,6 +1385,73 @@ export async function runDeepAmountRecovery(imageBuffer, expectedAmount = null, 
 }
 
 // ─────────────────────────────────────────────────────────────
+// Large-font amount LINE recovery (Google Pay dark-mode layout).
+//
+// Production evidence (rejected ₹120 GPay payment): full-page segmentation
+// AND even 180-290px multi-line regions silently DROP the giant amount
+// header, while a tight single-line band reads it reliably — as "3120" or
+// "2120", the documented ₹-glyph corruption (₹ misread as a leading 3 or 2).
+// This pass scans the top amount region with TIGHT RAW bands (no threshold)
+// so the dropped line is read instead of guessed at.
+//
+// Returns:
+//   texts           — raw band texts (for currency-context scanning)
+//   amounts         — currency/label-anchored readings from the bands
+//   bareLineAmounts — numbers that sat ALONE on a line (digits only, no
+//                     phone/date/UTR context) — the only candidates safe to
+//                     compare against the documented ₹ corruption rule.
+// ─────────────────────────────────────────────────────────────
+export async function runAmountLineRecovery(imageBuffer, opts = {}) {
+  const deadline = opts.deadline ?? null;
+  const softDeadline = opts.softDeadline ?? null;
+  const processed = await preprocessImage(imageBuffer);
+  const meta = await sharp(processed).metadata();
+  const W = meta.width, H = meta.height;
+  const TOP_REGION_H = Math.floor(H * 0.45);
+  const BAND_H = 140;
+  const STEP = 75;
+
+  const texts = [];
+  for (let y = 0; y < TOP_REGION_H; y += STEP) {
+    const stop = budgetStop(deadline, softDeadline);
+    if (stop === 'hard') throw ocrTimeoutError();
+    if (stop === 'soft') break;
+    const h = Math.min(BAND_H, TOP_REGION_H - y);
+    try {
+      const bandBuf = await sharp(processed)
+        .extract({ left: 0, top: y, width: W, height: h })
+        .png()
+        .toBuffer();
+      const r = await recognizeWithSharedWorker(bandBuf, deadline);
+      if (r.text) texts.push(r.text);
+    } catch (e) {
+      if (e?.code === 'OCR_TIMEOUT' || e?.code === 'OCR_WORKER_UNAVAILABLE') throw e;
+      /* best-effort band */
+    }
+  }
+
+  const joined = texts.join('\n');
+  const amounts = extractAmounts(joined);
+
+  // A "bare line amount" must be a line containing EXACTLY one digit group
+  // (the whole line is the number, allow tiny non-digit padding). Phone lines
+  // ("+91 ...4780"), dates ("1/12/2026, 8:09 pm"), long UTRs and mixed text
+  // can never qualify.
+  const bareLineAmounts = [];
+  for (const t of texts) {
+    for (const raw of t.split(/\r?\n/)) {
+      const line = raw.trim();
+      if (line.includes('+')) continue;
+      const m = line.match(/^[^\d]{0,4}(\d{1,5}(?:[.,]\d{1,2})?)[^\d]{0,4}$/);
+      if (!m) continue;
+      const v = parseFloat(m[1].replace(',', '.'));
+      if (v > 0 && v <= 10000) bareLineAmounts.push(v);
+    }
+  }
+
+  return { texts, amounts, bareLineAmounts: [...new Set(bareLineAmounts)] };
+}
+
 // Demo/screenshot-authenticity detection.
 //
 // Screenshots containing demo/test markers are NOT genuine payment

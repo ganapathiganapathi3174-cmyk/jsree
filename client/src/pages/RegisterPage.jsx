@@ -7,6 +7,7 @@ import toast from 'react-hot-toast';
 import api, { isTimeoutError } from '../utils/api';
 import { PLANS, ADMIN_UPI } from '../utils/constants';
 import QRPaymentSection from '../components/QRPaymentSection';
+import { friendlyRejectionMessage } from '../utils/paymentMessages';
 
 const debug = (...args) => {
   if (import.meta.env.DEV) console.log('[register]', ...args);
@@ -36,56 +37,6 @@ export default function RegisterPage() {
   }, []);
 
   const set = (key, val) => setForm(prev => ({ ...prev, [key]: val }));
-
-  // Human-readable payment rejection messages. Internal verification
-  // reason codes are never shown to normal users.
-  const friendlyRejectionMessage = (reason) => {
-    switch (reason) {
-      case 'AMOUNT_MISMATCH':
-        return 'The screenshot amount does not match your plan amount. Please pay the exact amount and upload that screenshot.';
-      case 'AMOUNT_NOT_DETECTED':
-        return 'We could not read the amount from your screenshot. Please upload a clearer, uncropped screenshot of the full payment confirmation.';
-      case 'UPI_MISMATCH':
-        return 'The screenshot shows a different recipient. Please pay to the UPI ID shown on this screen.';
-      case 'RECEIVER_NAME_MISMATCH':
-        return 'The screenshot shows a different recipient name. Please pay to the account shown on this screen.';
-      case 'RECEIVER_NAME_INCOMPLETE':
-        return 'The recipient name in your screenshot is only partially visible. Please upload a screenshot showing the full recipient name.';
-      case 'RECEIVER_NAME_NOT_CONFIGURED':
-        return 'Your payment is being reviewed by our team because we could not confirm the recipient name.';
-      case 'RECEIVER_NAME_UNREADABLE':
-        return 'We could not read the recipient name from your screenshot. Please upload a clearer screenshot showing the full recipient name.';
-      case 'PENDING_PROVIDER_VERIFICATION':
-        return 'Your screenshot passed automated checks, but the payment could not be confirmed with the payment provider yet. It is pending verification.';
-      case 'EXTERNAL_PAYMENT_CONFIRMATION_REQUIRED':
-        return 'Your screenshot passed automated checks and is awaiting confirmation. It is pending verification.';
-      case 'INVALID_PAYMENT_DATE':
-        return 'The transaction date on the screenshot is not today\'s date. Please upload the screenshot from your current payment.';
-      case 'PAYMENT_DATE_NOT_DETECTED':
-        return 'We could not read the payment date from your screenshot. Please upload a screenshot that shows the transaction date.';
-      case 'TRANSACTION_FAILED':
-        return 'The screenshot shows a failed or pending transaction. Only completed payments can be verified.';
-      case 'MISSING_UTR':
-        return 'No transaction ID was found in the screenshot. Please upload the full confirmation screen.';
-      case 'LOW_OCR_CONFIDENCE':
-        return 'The screenshot was not clear enough to verify. Please upload a sharper, uncropped screenshot.';
-      case 'LOW_FIELD_CONFIDENCE':
-        return 'We could not read every detail of your payment with enough confidence. Please upload a sharper, uncropped screenshot.';
-      case 'DUPLICATE_UTR':
-      case 'DUPLICATE_TRANSACTION':
-        return 'This payment has already been used. Please complete a fresh payment and upload its screenshot.';
-      case 'CONFLICTING_AMOUNTS':
-        return 'We found conflicting amounts on your screenshot. Please upload a clearer screenshot of the payment confirmation.';
-      case 'IMAGE_INTEGRITY_FAILED':
-        return 'The uploaded file is not a valid image. Please upload a screenshot of your payment receipt.';
-      case 'DEMO_SCREENSHOT':
-        return 'Sample or demo screenshots are not accepted. Please upload your real payment confirmation.';
-      case 'PAYMENT_EXPIRED':
-        return 'This payment request has expired. Please create a new payment request.';
-      default:
-        return 'Payment could not be verified. Please resubmit a valid screenshot from your current payment.';
-    }
-  };
 
   // A verification that produced NO decision (OCR timeout, unreadable image,
   // crashed worker) is INCONCLUSIVE, never an approval and never a rejection.

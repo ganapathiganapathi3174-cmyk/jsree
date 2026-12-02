@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { supabaseMock, runOCR, RECEIVER_UPI } = vi.hoisted(() => ({
+const { supabaseMock, runOCR, runAmountLineRecovery, RECEIVER_UPI } = vi.hoisted(() => ({
   supabaseMock: { from: vi.fn() },
   runOCR: vi.fn(),
+  runAmountLineRecovery: vi.fn().mockResolvedValue({ texts: [], amounts: [], bareLineAmounts: [] }),
   RECEIVER_UPI: 'jayarajj126-3@okicici',
 }));
 
@@ -13,6 +14,7 @@ vi.mock('../../services/paymentVerificationV2/ocrExtraction.js', async (importOr
   return {
     ...actual,
     runOCR,
+    runAmountLineRecovery,
   };
 });
 

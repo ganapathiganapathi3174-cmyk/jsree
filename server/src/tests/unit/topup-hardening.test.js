@@ -82,7 +82,7 @@ vi.mock('../../services/paymentVerificationV2/index.js', async (importOriginal) 
 vi.mock('../../services/walletService.js', () => ({ default: { creditBatch: creditMock } }));
 vi.mock('../../services/notificationService.js', () => ({ default: { createNotification: vi.fn(async () => ({})) } }));
 
-const { runOCR, runAmountRecoveryOCR, runAdditionalOCRPasses, runDeepAmountRecovery } = vi.hoisted(() => {
+const { runOCR, runAmountRecoveryOCR, runAmountLineRecovery, runAdditionalOCRPasses, runDeepAmountRecovery } = vi.hoisted(() => {
   if (!process.env.ADMIN_RECEIVER_NAME) {
     process.env.ADMIN_RECEIVER_NAME = 'Jayaraj';
   }
@@ -94,13 +94,14 @@ const { runOCR, runAmountRecoveryOCR, runAdditionalOCRPasses, runDeepAmountRecov
   return {
     runOCR: vi.fn(),
     runAmountRecoveryOCR: vi.fn(),
+    runAmountLineRecovery: vi.fn(),
     runAdditionalOCRPasses: vi.fn(),
     runDeepAmountRecovery: vi.fn(),
   };
 });
 vi.mock('../../services/paymentVerificationV2/ocrExtraction.js', async (importOriginal) => {
   const actual = await importOriginal();
-  return { ...actual, runOCR, runAmountRecoveryOCR, runAdditionalOCRPasses, runDeepAmountRecovery };
+  return { ...actual, runOCR, runAmountRecoveryOCR, runAmountLineRecovery, runAdditionalOCRPasses, runDeepAmountRecovery };
 });
 
 import { supabase } from '../../db/supabase.js';
@@ -204,6 +205,7 @@ describe('top-up pre-upload gates', () => {
       confidence: 90,
     });
     runAmountRecoveryOCR.mockResolvedValue([]);
+    runAmountLineRecovery.mockResolvedValue({ texts: [], amounts: [], bareLineAmounts: [] });
     runAdditionalOCRPasses.mockResolvedValue([]);
     runDeepAmountRecovery.mockResolvedValue([]);
 

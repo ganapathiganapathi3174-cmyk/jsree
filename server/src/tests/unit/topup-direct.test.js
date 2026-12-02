@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { createDirectTopup, computeTopupSummary, TOPUP_RECEIVED_REQUIRED } from '../../services/topupService.js';
 
-const { supabaseMock, walletCreditBatch, runOCR, runAmountRecoveryOCR, runAdditionalOCRPasses, runDeepAmountRecovery } = vi.hoisted(() => {
+const { supabaseMock, walletCreditBatch, runOCR, runAmountRecoveryOCR, runAmountLineRecovery, runAdditionalOCRPasses, runDeepAmountRecovery } = vi.hoisted(() => {
   if (!process.env.ADMIN_RECEIVER_NAME) {
     process.env.ADMIN_RECEIVER_NAME = 'Jayaraj';
   }
@@ -15,6 +15,7 @@ const { supabaseMock, walletCreditBatch, runOCR, runAmountRecoveryOCR, runAdditi
     walletCreditBatch: vi.fn(),
     runOCR: vi.fn(),
     runAmountRecoveryOCR: vi.fn(),
+    runAmountLineRecovery: vi.fn(),
     runAdditionalOCRPasses: vi.fn(),
     runDeepAmountRecovery: vi.fn(),
   };
@@ -28,7 +29,7 @@ vi.mock('../../services/paymentVerificationV2/index.js', async (importOriginal) 
 });
 vi.mock('../../services/paymentVerificationV2/ocrExtraction.js', async (importOriginal) => {
   const actual = await importOriginal();
-  return { ...actual, runOCR, runAmountRecoveryOCR, runAdditionalOCRPasses, runDeepAmountRecovery };
+  return { ...actual, runOCR, runAmountRecoveryOCR, runAmountLineRecovery, runAdditionalOCRPasses, runDeepAmountRecovery };
 });
 
 let chains;
@@ -36,6 +37,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   walletCreditBatch.mockResolvedValue([{ credited: true }, { credited: true }]);
   runAmountRecoveryOCR.mockResolvedValue([]);
+  runAmountLineRecovery.mockResolvedValue({ texts: [], amounts: [], bareLineAmounts: [] });
   runAdditionalOCRPasses.mockResolvedValue([]);
   runDeepAmountRecovery.mockResolvedValue([]);
   chains = {};

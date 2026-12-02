@@ -9,6 +9,7 @@ import LoadingSpinner from '../components/LoadingSpinner';
 import PaymentScreenshot from '../components/PaymentScreenshot';
 import QRPaymentSection from '../components/QRPaymentSection';
 import ThemeToggle from '../components/ThemeToggle';
+import { friendlyRejectionMessage } from '../utils/paymentMessages';
 
 export default function PaymentStatusPage() {
   const location = useLocation();
@@ -132,7 +133,7 @@ export default function PaymentStatusPage() {
       return {
         icon: <XCircle className="h-5 w-5 shrink-0" />,
         title: 'Payment was not approved',
-        body: 'Payment verification failed. Please upload a valid payment screenshot.',
+        body: friendlyRejectionMessage(rejected.rejection_reason),
         tone: 'callout-error'
       };
     }
@@ -150,7 +151,7 @@ export default function PaymentStatusPage() {
         icon: rejectedLogin ? <XCircle className="h-5 w-5 shrink-0" /> : <Clock className="h-5 w-5 shrink-0" />,
         title: rejectedLogin ? 'Payment was not approved' : 'Verifying your payment',
         body: rejectedLogin
-          ? 'Payment verification failed. Please upload a valid payment screenshot.'
+          ? friendlyRejectionMessage(loginPayment.rejectionReason)
           : 'Your account will be activated automatically once your registration payment is verified.',
         tone: rejectedLogin ? 'callout-error' : 'callout-warning'
       };
@@ -207,7 +208,7 @@ export default function PaymentStatusPage() {
                   </p>
                   {activePayment.rejection_reason && (
                     <p className="text-sm text-error-600 dark:text-error-400">
-                      Payment verification failed. Please upload a valid payment screenshot.
+                      {friendlyRejectionMessage(activePayment.rejection_reason)}
                     </p>
                   )}
                   {activePayment.screenshot_url && (
@@ -254,7 +255,9 @@ export default function PaymentStatusPage() {
                     <p className="text-sm text-ink-muted">Submitted: {new Date(loginPayment.submittedAt).toLocaleString()}</p>
                   )}
                   {loginPayment.rejectionReason && (
-                    <p className="text-sm text-error-600 dark:text-error-400">Reason: {loginPayment.rejectionReason}</p>
+                    <p className="text-sm text-error-600 dark:text-error-400">
+                      {friendlyRejectionMessage(loginPayment.rejectionReason)}
+                    </p>
                   )}
                 </div>
               )}

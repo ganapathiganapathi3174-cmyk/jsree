@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { supabaseMock, runOCR, runAdditionalOCRPasses, runAmountRecoveryOCR, runDeepAmountRecovery, preprocessImage } = vi.hoisted(() => {
+const { supabaseMock, runOCR, runAdditionalOCRPasses, runAmountRecoveryOCR, runAmountLineRecovery, runDeepAmountRecovery, preprocessImage } = vi.hoisted(() => {
   process.env.ADMIN_RECEIVER_NAME = process.env.ADMIN_RECEIVER_NAME || 'Jayaraj';
   process.env.ADMIN_UPI_ID = process.env.ADMIN_UPI_ID || 'jayarajj126-3@okicici';
   process.env.SENDER_NAME_POLICY = process.env.SENDER_NAME_POLICY || 'off';
@@ -13,6 +13,7 @@ const { supabaseMock, runOCR, runAdditionalOCRPasses, runAmountRecoveryOCR, runD
     runOCR: vi.fn(),
     runAdditionalOCRPasses: vi.fn(),
     runAmountRecoveryOCR: vi.fn(),
+    runAmountLineRecovery: vi.fn(),
     runDeepAmountRecovery: vi.fn(),
     preprocessImage: vi.fn(),
   };
@@ -26,6 +27,7 @@ vi.mock('../../services/paymentVerificationV2/ocrExtraction.js', async (importOr
     runOCR,
     runAdditionalOCRPasses,
     runAmountRecoveryOCR,
+    runAmountLineRecovery,
     runDeepAmountRecovery,
     preprocessImage,
   };
@@ -109,6 +111,7 @@ describe('paymentVerificationV2 engine', () => {
     preprocessImage.mockResolvedValue(TINY_PNG);
     runAdditionalOCRPasses.mockResolvedValue([]);
     runAmountRecoveryOCR.mockResolvedValue([]);
+    runAmountLineRecovery.mockResolvedValue({ texts: [], amounts: [], bareLineAmounts: [] });
     runDeepAmountRecovery.mockResolvedValue([]);
     supabaseMock.from.mockImplementation(() => makeChain([]));
   });
@@ -163,11 +166,11 @@ describe('paymentVerificationV2 engine', () => {
       })).toEqual({ decision: 'rejected', reason: 'MISSING_UTR' });
     });
 
-    it('rejects below the OCR confidence floor', () => {
+    it('parks below the OCR confidence floor — never a definitive rejection', () => {
       expect(decidePaymentVerification({
         upiMatch: true, amountMatch: true, dateValid: true, utrPresent: true,
         transactionStatusOk: true, ocrConfidence: 20, receiverName: 'Jayaraj', nameMatch: true, nameFound: true, nameConfigured: true,
-      })).toEqual({ decision: 'rejected', reason: 'LOW_OCR_CONFIDENCE' });
+      })).toEqual({ decision: 'manual_review', reason: 'LOW_OCR_CONFIDENCE' });
     });
 
     it('receiver name mismatch is informational — never rejects', () => {
@@ -359,12 +362,12 @@ describe('paymentVerificationV2 engine', () => {
       expect(v.reason).toBe('OCR_FAILED');
     });
 
-    it('rejects when OCR confidence is low', async () => {
+    it('stays inconclusive (retryable, never rejected) when OCR confidence is low', async () => {
       runOCR.mockResolvedValue({ text: receiptText({ amount: 120 }), confidence: 20 });
       const v = await verify({ amount: 120 });
       expect(v.approved).toBe(false);
-      expect(v.inconclusive).toBe(false);
-      expect(v.outcome).toBe('REJECTED');
+      expect(v.inconclusive).toBe(true);
+      expect(v.outcome).toBe('PENDING_VERIFICATION');
       expect(v.reason).toBe('LOW_OCR_CONFIDENCE');
     });
   });

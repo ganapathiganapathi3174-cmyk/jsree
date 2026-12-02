@@ -15,6 +15,7 @@ import {
   runOCR,
   runAdditionalOCRPasses,
   runAmountRecoveryOCR,
+  runAmountLineRecovery,
   runDeepAmountRecovery,
 } from './ocrExtraction.js';
 
@@ -41,4 +42,8 @@ export async function runAmountRecoveryProbe(buffer, expectedAmount, { deadline 
 
 export async function runAmountRecoveryDeep(buffer, expectedAmount, { deadline = null, softDeadline = null } = {}) {
   return runDeepAmountRecovery(buffer, expectedAmount, { deadline, softDeadline });
+}
+
+export async function runAmountLineRecoveryBands(buffer, { deadline = null, softDeadline = null } = {}) {
+  return runAmountLineRecovery(buffer, { deadline, softDeadline });
 }

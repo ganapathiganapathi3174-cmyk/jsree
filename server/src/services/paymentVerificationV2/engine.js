@@ -52,6 +52,7 @@ import { checkDuplicateTransaction } from './duplicateDetection.js';
 import {
   ValidationDecisionEngine,
   codeForInconclusive,
+  isInconclusiveReason,
   userMessageFor,
 } from './decisionEngine.js';
 import { resolveApprovalOutcome } from './paymentAuthenticity.js';
@@ -72,6 +73,71 @@ function inconclusiveResult(reason, details, timings, extra = {}) {
     details,
     timings,
     ...extra,
+  };
+}
+
+// Compact admin diagnostics for paths that never reached the validators
+// (integrity/preprocess/OCR failure): enough to see WHY there is no
+// evidence without dumping internals.
+function minimalAdminDiagnostics(failedCode, expectedAmount) {
+  const technical = isInconclusiveReason(failedCode);
+  return {
+    failedCode: failedCode || null,
+    technical: !!technical,
+    genuineFailure: !technical,
+    expectedAmount: expectedAmount ?? null,
+    extractedAmounts: [],
+    amountMethod: null,
+    amountMatched: false,
+    extractedUtr: null,
+    utrExtracted: false,
+    transactionDate: null,
+    dateValid: false,
+    receiverNameMatch: null,
+    receiverUpi: null,
+    duplicate: null,
+    transactionStatus: null,
+    ocrConfidence: null,
+  };
+}
+
+// Full admin diagnostics attached to EVERY validatePayment result so the
+// admin detail view can explain any outcome — especially early gate
+// rejections where `extractedData` was never built. The full UTR is
+// included here (admin detail only; list views must mask/omit it).
+function buildAdminDiagnostics({
+  reason, status, inconclusive, expectedAmount,
+  amountValidation, extraction, dateTimeValidation,
+  transactionIdValidation, duplicateCheck, checks,
+}) {
+  return {
+    failedCode: reason || null,
+    technical: inconclusive === true || isInconclusiveReason(reason),
+    genuineFailure: status === 'REJECTED',
+    expectedAmount: expectedAmount ?? null,
+    extractedAmounts: amountValidation?.detected || extraction?.extractedAmounts || [],
+    amountMethod: amountValidation?.method || null,
+    amountMatched: amountValidation?.valid === true,
+    extractedUtr: transactionIdValidation?.transactionId || null,
+    utrExtracted: !!transactionIdValidation?.transactionId,
+    transactionDate: dateTimeValidation?.transactionDate
+      ? new Date(dateTimeValidation.transactionDate).toISOString()
+      : null,
+    dateValid: dateTimeValidation?.valid === true,
+    receiverNameMatch: checks?.receiverName ? checks.receiverName.passed : null,
+    receiverUpi: checks?.receiverUpi
+      ? {
+          expected: checks.receiverUpi.expected ?? null,
+          detected: checks.receiverUpi.detected ?? null,
+          matched: checks.receiverUpi.passed === true,
+          method: checks.receiverUpi.method || null,
+        }
+      : null,
+    duplicate: duplicateCheck
+      ? { isDuplicate: duplicateCheck.isDuplicate === true, dbError: duplicateCheck.dbError || null }
+      : null,
+    transactionStatus: extraction?.transactionStatus?.status || null,
+    ocrConfidence: typeof extraction?.ocrConfidence === 'number' ? extraction.ocrConfidence : null,
   };
 }
 
@@ -117,6 +183,7 @@ export class PaymentVerificationEngine {
           code: 'IMAGE_INTEGRITY_FAILED',
           message: 'The uploaded file is not a valid image. Please upload a screenshot of your payment receipt.',
           details: integrity.errors,
+          adminDiagnostics: minimalAdminDiagnostics('IMAGE_INTEGRITY_FAILED', paymentRequest?.expectedAmount),
           timings,
         };
       }
@@ -128,7 +195,9 @@ export class PaymentVerificationEngine {
       timings.stage2_preprocess = Date.now() - stage2Start;
 
       if (!preprocessResult.success) {
-        return inconclusiveResult('PREPROCESSING_FAILED', [preprocessResult.error], timings);
+        return inconclusiveResult('PREPROCESSING_FAILED', [preprocessResult.error], timings, {
+          adminDiagnostics: minimalAdminDiagnostics('PREPROCESSING_FAILED', paymentRequest?.expectedAmount),
+        });
       }
 
       // Stage 3: OCR Extraction (conditional recovery passes). The RAW
@@ -144,8 +213,14 @@ export class PaymentVerificationEngine {
           receiverUpi: paymentRequest.receiverUpi || RECEIVER_UPI,
         });
       } catch (ocrErr) {
+        const diag = minimalAdminDiagnostics(
+          ocrErr?.code === 'OCR_TIMEOUT' ? 'OCR_TIMEOUT'
+            : ocrErr?.code === 'OCR_WORKER_UNAVAILABLE' ? 'OCR_WORKER_UNAVAILABLE'
+            : 'OCR_FAILED',
+          paymentRequest?.expectedAmount,
+        );
         if (ocrErr?.code === 'OCR_TIMEOUT') {
-          return inconclusiveResult('OCR_TIMEOUT', [ocrErr.message], { ...timings, stage3_extraction: Date.now() - stage3Start });
+          return inconclusiveResult('OCR_TIMEOUT', [ocrErr.message], { ...timings, stage3_extraction: Date.now() - stage3Start }, { adminDiagnostics: diag });
         }
         if (ocrErr?.code === 'OCR_WORKER_UNAVAILABLE') {
           // Infrastructure, not evidence: the OCR worker died/was recycled.
@@ -153,17 +228,19 @@ export class PaymentVerificationEngine {
           return inconclusiveResult('OCR_WORKER_UNAVAILABLE', [ocrErr.message], {
             ...timings,
             stage3_extraction: Date.now() - stage3Start,
-          });
+          }, { adminDiagnostics: diag });
         }
         return inconclusiveResult('OCR_FAILED', [ocrErr?.message || 'OCR failed'], {
           ...timings,
           stage3_extraction: Date.now() - stage3Start,
-        });
+        }, { adminDiagnostics: diag });
       }
       timings.stage3_extraction = Date.now() - stage3Start;
 
       if (!extraction.success) {
-        return inconclusiveResult('OCR_FAILED', ['Failed to extract payment details'], timings);
+        return inconclusiveResult('OCR_FAILED', ['Failed to extract payment details'], timings, {
+          adminDiagnostics: minimalAdminDiagnostics('OCR_FAILED', paymentRequest?.expectedAmount),
+        });
       }
 
       // Find best date/time entry
@@ -179,7 +256,14 @@ export class PaymentVerificationEngine {
 
       // Stage 4-7: Validations
       const stage4Start = Date.now();
-      const amountValidation = validateAmount(extraction.extractedAmounts, paymentRequest.expectedAmount);
+      const amountValidation = validateAmount(
+        extraction.extractedAmounts,
+        paymentRequest.expectedAmount,
+        {
+          contextualAmounts: extraction.contextualAmounts,
+          lineBareAmounts: extraction.lineBareAmounts,
+        },
+      );
       timings.stage4_amount = Date.now() - stage4Start;
 
       const stage5Start = Date.now();
@@ -234,6 +318,19 @@ export class PaymentVerificationEngine {
 
       timings.total = Date.now() - startTime;
 
+      const adminDiagnostics = buildAdminDiagnostics({
+        reason: decision.reason || null,
+        status: decision.status || null,
+        inconclusive: decision.inconclusive === true,
+        expectedAmount: paymentRequest.expectedAmount,
+        amountValidation,
+        extraction,
+        dateTimeValidation,
+        transactionIdValidation,
+        duplicateCheck,
+        checks: decision.checks,
+      });
+
       return {
         success: true,
         approved: decision.approved === true,
@@ -248,6 +345,7 @@ export class PaymentVerificationEngine {
         checks: decision.checks,
         upiDiagnostics: decision.upiDiagnostics || null,
         nameDiagnostics: decision.nameDiagnostics || null,
+        adminDiagnostics,
         transactionId: decision.transactionId || null,
         matchedAmount: decision.matchedAmount,
         matchedReceiver: decision.matchedReceiver || null,
@@ -262,13 +360,19 @@ export class PaymentVerificationEngine {
     } catch (error) {
       const timingsFinal = { ...timings, total: Date.now() - startTime };
       console.error('[PaymentVerificationEngine] Error:', error);
+      const diag = minimalAdminDiagnostics(
+        error?.code === 'OCR_TIMEOUT' ? 'OCR_TIMEOUT'
+          : error?.code === 'OCR_WORKER_UNAVAILABLE' ? 'OCR_WORKER_UNAVAILABLE'
+          : 'ENGINE_ERROR',
+        paymentRequest?.expectedAmount,
+      );
       if (error?.code === 'OCR_TIMEOUT') {
-        return inconclusiveResult('OCR_TIMEOUT', [error.message], timingsFinal);
+        return inconclusiveResult('OCR_TIMEOUT', [error.message], timingsFinal, { adminDiagnostics: diag });
       }
       if (error?.code === 'OCR_WORKER_UNAVAILABLE') {
-        return inconclusiveResult('OCR_WORKER_UNAVAILABLE', [error.message], timingsFinal);
+        return inconclusiveResult('OCR_WORKER_UNAVAILABLE', [error.message], timingsFinal, { adminDiagnostics: diag });
       }
-      return inconclusiveResult('ENGINE_ERROR', [error.message || 'Internal validation error'], timingsFinal);
+      return inconclusiveResult('ENGINE_ERROR', [error.message || 'Internal validation error'], timingsFinal, { adminDiagnostics: diag });
     }
   }
 

@@ -110,12 +110,12 @@ describe('Top-up verification decision engine', () => {
     expect(reason).toBe('TRANSACTION_FAILED');
   });
 
-  it('T7: low OCR confidence -> REJECTED (LOW_OCR_CONFIDENCE)', () => {
+  it('T7: low OCR confidence -> manual_review (LOW_OCR_CONFIDENCE, retryable)', () => {
     const { decision, reason } = sharedDecide({
       upiMatch: true, amountMatch: true, dateValid: true,
       utrPresent: true, transactionStatusOk: true, ocrConfidence: 30,
     });
-    expect(decision).toBe('rejected');
+    expect(decision).toBe('manual_review');
     expect(reason).toBe('LOW_OCR_CONFIDENCE');
   });
 

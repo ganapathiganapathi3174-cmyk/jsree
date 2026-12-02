@@ -18,6 +18,7 @@
  * outcome, never a decision.
  */
 import {
+  extractAmounts,
   extractPaymentData,
   extractTransactionStatus,
   matchUPIWithRecovery,
@@ -27,6 +28,7 @@ import {
   runOcrAdditionalPasses,
   runAmountRecoveryProbe,
   runAmountRecoveryDeep,
+  runAmountLineRecoveryBands,
 } from './ocr.js';
 import {
   OCR_AMOUNT_RECOVERY_BUDGET_MS,
@@ -90,29 +92,61 @@ export async function extractPaymentFields(buffer, options = {}) {
 
     let extracted = extractPaymentData(ocrText);
 
+    // Texts that carry currency/label-anchored amount evidence. Anything
+    // found ONLY via the strip fallback's bare-digit heuristic (phone
+    // numbers, mis-segmented glyph runs) is NOT amount evidence and must
+    // never be classified as a mismatch/conflict — see amountValidation.
+    const contextualTexts = [ocrText];
+    let lineBareAmounts = [];
+
     // ── Conditional amount recovery ──
-    const amountMatches = expectedAmount != null &&
+    const foundExpected = () => expectedAmount != null &&
       extracted.amounts.some(a => Math.abs(a - expectedAmount) < 0.01);
+    const amountMatches = foundExpected();
 
     if (expectedAmount != null && !amountMatches) {
-      // Whole-recovery budget: the probe + deep stages together may not
-      // outlive it, so a pathological image can never burn the attempt's
-      // hard deadline inside the recovery chain.
+      // Whole-recovery budget: the stages together may not outlive it, so a
+      // pathological image can never burn the attempt's hard deadline inside
+      // the recovery chain.
       const recoveryDeadline = stageDeadline(startedAt, deadline, OCR_AMOUNT_RECOVERY_BUDGET_MS);
-      let recovered = [];
-      const probeStart = Date.now();
+
+      // Stage A: tight single-line bands (cheap, ~9 jobs). Full-page AND
+      // wide-region segmentation drop the large-font GPay amount header;
+      // a tight band reads it (usually as the documented ₹ corruption).
+      // Runs FIRST so a real receipt is classified in seconds instead of
+      // burning the whole budget in the strip scans below.
       try {
-        recovered = await runAmountRecoveryProbe(buffer, expectedAmount, {
+        const lineStart = Date.now();
+        const lineRec = await runAmountLineRecoveryBands(buffer, {
           deadline,
-          softDeadline: stageDeadline(probeStart, recoveryDeadline, OCR_RECOVERY_STAGE_BUDGET_MS),
+          softDeadline: stageDeadline(lineStart, recoveryDeadline, OCR_RECOVERY_STAGE_BUDGET_MS),
         });
-        recoveryStages.push({ stage: 'probe', durationMs: Date.now() - probeStart, candidates: recovered.length });
+        recoveryStages.push({ stage: 'line_bands', durationMs: Date.now() - lineStart, candidates: (lineRec.amounts || []).length });
+        contextualTexts.push(...(lineRec.texts || []));
+        lineBareAmounts = lineRec.bareLineAmounts || [];
+        unionInto(extracted.amounts, [...(lineRec.amounts || []), ...lineBareAmounts], a => String(a));
       } catch (e) {
         if (e?.code === 'OCR_TIMEOUT' || e?.code === 'OCR_WORKER_UNAVAILABLE') throw e;
-        recoveryStages.push({ stage: 'probe', error: e?.code || 'stage_error' });
+        recoveryStages.push({ stage: 'line_bands', error: e?.code || 'stage_error' });
       }
       if (pastSoft(recoveryDeadline)) recoveryBudgetExhausted = true;
-      if (!recovered.some(a => Math.abs(a - expectedAmount) < 0.01)) {
+
+      let recovered = [];
+      if (!foundExpected()) {
+        const probeStart = Date.now();
+        try {
+          recovered = await runAmountRecoveryProbe(buffer, expectedAmount, {
+            deadline,
+            softDeadline: stageDeadline(probeStart, recoveryDeadline, OCR_RECOVERY_STAGE_BUDGET_MS),
+          });
+          recoveryStages.push({ stage: 'probe', durationMs: Date.now() - probeStart, candidates: recovered.length });
+        } catch (e) {
+          if (e?.code === 'OCR_TIMEOUT' || e?.code === 'OCR_WORKER_UNAVAILABLE') throw e;
+          recoveryStages.push({ stage: 'probe', error: e?.code || 'stage_error' });
+        }
+        if (pastSoft(recoveryDeadline)) recoveryBudgetExhausted = true;
+      }
+      if (!foundExpected() && !recovered.some(a => Math.abs(a - expectedAmount) < 0.01)) {
         const deepStart = Date.now();
         try {
           const deepRecovered = await runAmountRecoveryDeep(buffer, expectedAmount, {
@@ -188,12 +222,20 @@ export async function extractPaymentFields(buffer, options = {}) {
 
     const trimmedLength = ocrText.replace(/\s+/g, '').length;
 
+    // Currency/label-anchored amount evidence across the primary/passes text
+    // and the line-recovery band texts. Empty => every candidate came from
+    // the bare-digit strip fallback (noise-prone) and must not drive a
+    // definitive amount verdict.
+    const contextualAmounts = [...new Set(contextualTexts.flatMap(t => extractAmounts(t || '')))];
+
     return {
       success: true,
       unreadable: trimmedLength < 5,
       ocrText,
       ocrConfidence,
       extractedAmounts: extracted.amounts || [],
+      contextualAmounts,
+      lineBareAmounts,
       extractedUPIs: extracted.upis || [],
       extractedUTRs: extracted.utrs || [],
       extractedDates: extracted.dates || [],

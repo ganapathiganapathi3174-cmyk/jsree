@@ -40,6 +40,7 @@ const INCONCLUSIVE_REASONS = new Set([
   'RECEIVER_NAME_INCOMPLETE',
   'RECEIVER_NAME_NOT_CONFIGURED',
   'RECEIVER_UPI_NOT_CONFIGURED',
+  'LOW_OCR_CONFIDENCE',
   'OCR_UNREADABLE',
   'OCR_EXTRACTION_FAILED',
   'OCR_FAILED',
@@ -128,7 +129,8 @@ export function codeForInconclusive(reason) {
   if (reason === 'OCR_UNREADABLE') return 'OCR_UNREADABLE';
   if (reason === 'AMOUNT_NOT_DETECTED' || reason === 'PAYMENT_DATE_NOT_DETECTED' ||
       reason === 'RECEIVER_NAME_UNREADABLE' ||
-      reason === 'RECEIVER_NAME_INCOMPLETE') return 'OCR_UNREADABLE';
+      reason === 'RECEIVER_NAME_INCOMPLETE' ||
+      reason === 'LOW_OCR_CONFIDENCE') return 'OCR_UNREADABLE';
   if (reason === 'OCR_EXTRACTION_FAILED') return 'OCR_FAILED';
   return reason; // config / engine / db reasons pass through verbatim
 }
@@ -208,8 +210,11 @@ export function decidePaymentVerification({
 
   // Gate 6: OCR confidence must meet the approval floor.
   // Undefined confidence fails closed — never silently bypass the gate.
+  // A low-confidence read is a TECHNICAL failure (we cannot read the
+  // evidence), not evidence that the payment is wrong — never a definitive
+  // rejection; the row stays resubmittable with a clearer screenshot.
   const confident = ocrConfidence !== undefined && ocrConfidence >= MIN_OCR_CONFIDENCE_APPROVE;
-  if (!confident) return { decision: 'rejected', reason: 'LOW_OCR_CONFIDENCE' };
+  if (!confident) return { decision: 'manual_review', reason: 'LOW_OCR_CONFIDENCE' };
 
   // Gate 7 (Check B): receiver name — INFORMATIONAL ONLY. The name flags
   // (receiverName / nameMatch / nameFound / namePartial / nameConfigured)

@@ -8,6 +8,7 @@ import EmptyState from '../../components/EmptyState';
 import LoadingSpinner from '../../components/LoadingSpinner';
 import PaymentScreenshot from '../../components/PaymentScreenshot';
 import PageHeader from '../../components/PageHeader';
+import { friendlyUserReason as friendlyReason } from '../../utils/paymentMessages';
 
 const OUTCOME_HELP = {
   APPROVED: 'Your payment has been verified.',
@@ -15,34 +16,6 @@ const OUTCOME_HELP = {
   PENDING_VERIFICATION: 'Verification is in progress or awaiting confirmation. No action needed yet.',
   MANUAL_REVIEW: 'This payment needs a manual review by our team.',
 };
-
-function friendlyReason(code) {
-  const map = {
-    EXTERNAL_PAYMENT_CONFIRMATION_REQUIRED: 'Your screenshot passed automated checks and is awaiting final confirmation.',
-    PENDING_PROVIDER_VERIFICATION: 'Your payment could not be confirmed with the payment provider yet — it stays pending.',
-    SENDER_NAME_MISMATCH: 'The payer name on the screenshot did not match your name — an administrator will review it.',
-    DUPLICATE_UTR: 'This transaction reference has already been used for another payment.',
-    DUPLICATE_TRANSACTION: 'This transaction reference has already been used for another payment.',
-    AMOUNT_MISMATCH: 'The amount on the screenshot did not match the expected amount.',
-    AMOUNT_NOT_DETECTED: 'We could not read the amount from your screenshot.',
-    CONFLICTING_AMOUNTS: 'We found conflicting amounts on your screenshot.',
-    UPI_MISMATCH: 'The receiver UPI on the screenshot did not match the expected recipient.',
-    RECEIVER_NAME_MISMATCH: 'The recipient name on the screenshot did not match the expected recipient.',
-    RECEIVER_NAME_INCOMPLETE: 'The recipient name on the screenshot is only partially visible.',
-    RECEIVER_NAME_UNREADABLE: 'We could not read the recipient name from your screenshot.',
-    RECEIVER_NAME_NOT_CONFIGURED: 'Your payment needs a manual review because the recipient name is not configured.',
-    INVALID_PAYMENT_DATE: 'The transaction date on the screenshot is not today\'s date.',
-    PAYMENT_EXPIRED: 'The 30-minute payment window had ended for this request.',
-    TRANSACTION_FAILED: 'The screenshot shows a failed or pending transaction.',
-    MISSING_UTR: 'No transaction reference was found on the screenshot.',
-    LOW_OCR_CONFIDENCE: 'The screenshot was not clear enough to verify.',
-    IMAGE_INTEGRITY_FAILED: 'The uploaded file is not a valid image.',
-    OCR_TIMEOUT: 'Verification took too long — please upload the screenshot again.',
-    OCR_UNREADABLE: 'We could not read the screenshot clearly enough.',
-    DEMO_SCREENSHOT: 'Sample or demo screenshots are not accepted.',
-  };
-  return map[code] || null;
-}
 
 export default function PaymentStatus() {
   const [payments, setPayments] = useState([]);
